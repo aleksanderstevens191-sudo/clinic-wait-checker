@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Riverside Community Clinic — Wait Time</title>
+<style>
+  :root{
+    --ink:#1c2b2d; --paper:#f6f4ee; --calm:#2f6f62; --calm-deep:#20504a;
+    --warn:#b5561f; --warn-text:#9e4a1a; --line:#d8d3c4; --muted:#6b6459;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;background:var(--paper);}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--ink); min-height:100vh;
+  }
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+  button:focus-visible, input:focus-visible{ outline:3px solid var(--calm-deep); outline-offset:2px; }
+  .screen{ max-width:480px; margin:0 auto; padding:28px 20px 40px; min-height:100vh; display:flex; flex-direction:column; }
+  .topbar{ display:flex; justify-content:space-between; align-items:center; margin-bottom:28px; }
+  .clinic-name{ font-size:15px; font-weight:700; letter-spacing:0.02em; color:var(--calm-deep); }
+  .lang-toggle{ display:flex; border:1.5px solid var(--line); border-radius:8px; overflow:hidden; }
+  .lang-btn{ background:transparent; border:none; padding:6px 12px; font-size:14px; font-weight:600; color:var(--muted); cursor:pointer; }
+  .lang-btn.active{ background:var(--calm-deep); color:#fff; }
+  .card{ flex:1; display:flex; flex-direction:column; justify-content:center; text-align:center; gap:12px; }
+  .eyebrow{ font-size:15px; color:var(--muted); font-weight:600; }
+  .big-number{ font-size:64px; font-weight:800; line-height:1; color:var(--calm-deep); letter-spacing:-0.02em; }
+  .status-line{ font-size:19px; font-weight:600; line-height:1.4; color:var(--ink); }
+  .status-line.warn{ color:var(--warn-text); }
+  .meta{ font-size:14px; color:var(--muted); margin-top:6px; }
+  .staff-link{ text-align:center; margin-top:28px; font-size:13px; color:var(--muted); text-decoration:underline; cursor:pointer; background:none; border:none; }
+  .pin-box{ max-width:280px; margin:60px auto 0; text-align:center; }
+  .pin-box label{ display:block; font-size:14px; font-weight:600; margin-bottom:8px; color:var(--ink); }
+  .pin-box input{ width:100%; font-size:22px; padding:12px; text-align:center; letter-spacing:0.3em; border:1.5px solid var(--line); border-radius:8px; margin-bottom:12px; }
+  .pin-box button, .back-link{ width:100%; padding:12px; font-size:16px; font-weight:700; border:none; border-radius:8px; background:var(--calm-deep); color:#fff; cursor:pointer; }
+  .staff-title{ font-size:20px; font-weight:700; margin-bottom:4px; color:var(--calm-deep); }
+  .staff-sub{ font-size:14px; color:var(--muted); margin-bottom:20px; }
+  .preset-grid{ display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px; }
+  .preset-btn{ padding:18px 8px; font-size:16px; font-weight:700; border:2px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); cursor:pointer; }
+  .preset-btn.selected{ border-color:var(--calm-deep); background:var(--calm-deep); color:#fff; }
+  .close-btn{ width:100%; padding:14px; font-size:15px; font-weight:700; border:2px solid var(--warn); border-radius:10px; background:#fff; color:var(--warn-text); cursor:pointer; margin-bottom:16px; }
+  .close-btn.selected{ background:var(--warn); color:#fff; }
+  .save-confirm{ text-align:center; font-size:14px; color:var(--calm); font-weight:600; min-height:20px; }
+  .exit-staff{ text-align:center; margin-top:24px; font-size:13px; color:var(--muted); text-decoration:underline; background:none; border:none; cursor:pointer; }
+  .env-note{ text-align:center; font-size:11px; color:var(--muted); margin-top:10px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* ---------- Storage adapter ----------
+   window.storage (shared, cross-device) only exists inside a Claude
+   artifact. Outside that environment there is no free shared backend,
+   so this falls back to localStorage. IMPORTANT LIMITATION: localStorage
+   is per-browser, so a staff update on the front-desk tablet will NOT
+   appear on a patient's phone. This fallback is fine for a local demo;
+   it is NOT sufficient for real deployment. See README "Making this real". */
+const hasSharedStorage = typeof window.storage !== "undefined";
+const storageAdapter = hasSharedStorage ? window.storage : {
+  async get(key){
+    const v = localStorage.getItem(key);
+    if(v === null) throw new Error("not found");
+    return { key, value: v, shared: false };
+  },
+  async set(key, value){
+    localStorage.setItem(key, value);
+    return { key, value, shared: false };
+  }
+};
+
+const STORE_KEY = "clinic-wait:current";
+const STAFF_PIN = "1234"; // deterrent only, not real security
+
+const STRINGS = {
+  en: {
+    clinicName: "Riverside Community Clinic",
+    unavailable: "Wait time isn't available right now.",
+    unavailableSub: "Please call the front desk, or check back shortly.",
+    neverUpdated: "Wait time hasn't been posted yet today.",
+    closed: "The clinic is closed right now.",
+    closedSub: "Check back during open hours.",
+    noWait: "No wait — come on in!",
+    waitLabel: "Estimated wait",
+    minutes: "min",
+    waitAria: (m) => `Estimated wait, about ${m} minutes`,
+    updated: (m) => m < 1 ? "Updated just now" : `Updated ${m} min ago`,
+    staffLink: "Staff update",
+    pinPrompt: "Enter staff PIN",
+    pinEnter: "Enter",
+    pinWrong: "Incorrect PIN",
+    staffTitle: "Update wait time",
+    staffSub: "Tap one option. Patients see it within 30 seconds.",
+    markClosed: "Mark clinic closed",
+    reopen: "Mark clinic open",
+    savedNote: "Saved.",
+    backToPatient: "Back to patient view",
+    presets: ["No wait", "~10 min", "~20 min", "~30 min", "~45 min", "~60+ min"],
+    envNote: "Demo mode: updates only visible in this browser.",
+  },
+  es: {
+    clinicName: "Clínica Comunitaria Riverside",
+    unavailable: "El tiempo de espera no está disponible ahora.",
+    unavailableSub: "Llame a recepción o vuelva a consultar pronto.",
+    neverUpdated: "El tiempo de espera aún no se ha publicado hoy.",
+    closed: "La clínica está cerrada ahora.",
+    closedSub: "Vuelva a consultar durante el horario de atención.",
+    noWait: "Sin espera — puede pasar.",
+    waitLabel: "Espera estimada",
+    minutes: "min",
+    waitAria: (m) => `Espera estimada, cerca de ${m} minutos`,
+    updated: (m) => m < 1 ? "Actualizado justo ahora" : `Actualizado hace ${m} min`,
+    staffLink: "Actualización del personal",
+    pinPrompt: "Ingrese el PIN del personal",
+    pinEnter: "Entrar",
+    pinWrong: "PIN incorrecto",
+    staffTitle: "Actualizar tiempo de espera",
+    staffSub: "Toque una opción. Los pacientes la ven en 30 segundos.",
+    markClosed: "Marcar clínica cerrada",
+    reopen: "Marcar clínica abierta",
+    savedNote: "Guardado.",
+    backToPatient: "Volver a la vista del paciente",
+    presets: ["Sin espera", "~10 min", "~20 min", "~30 min", "~45 min", "~60+ min"],
+    envNote: "Modo demo: las actualizaciones solo se ven en este navegador.",
+  }
+};
+const PRESET_MINUTES = [0, 10, 20, 30, 45, 60];
+
+let lang = "en";
+let view = "patient";
+let pinInput = "";
+let pinError = false;
+let currentRecord = null;
+let saveConfirm = "";
+
+function applyDocLang(){ document.documentElement.setAttribute("lang", lang); }
+
+async function loadRecord(){
+  try{
+    const res = await storageAdapter.get(STORE_KEY, true);
+    currentRecord = res ? JSON.parse(res.value) : null;
+  }catch(e){ currentRecord = null; }
+  render();
+}
+
+async function saveRecord(rec){
+  currentRecord = rec;
+  render();
+  try{ await storageAdapter.set(STORE_KEY, JSON.stringify(rec), true); }catch(e){}
+}
+
+function minutesAgo(iso){ return Math.floor((Date.now() - new Date(iso).getTime()) / 60000); }
+function t(){ return STRINGS[lang]; }
+
+function renderPatientCard(){
+  const s = t();
+  if(!currentRecord){
+    return `<div class="eyebrow">${s.waitLabel}</div><div class="status-line warn">${s.neverUpdated}</div>`;
+  }
+  if(currentRecord.status === "closed"){
+    return `<div class="status-line warn">${s.closed}</div><div class="meta">${s.closedSub}</div>`;
+  }
+  const age = minutesAgo(currentRecord.lastUpdated);
+  if(age > 15){
+    return `<div class="status-line warn">${s.unavailable}</div><div class="meta">${s.unavailableSub}</div>`;
+  }
+  if(currentRecord.waitMinutes === 0){
+    return `<div class="status-line">${s.noWait}</div><div class="meta">${s.updated(age)}</div>`;
+  }
+  return `
+    <div class="eyebrow">${s.waitLabel}</div>
+    <div class="big-number" aria-label="${s.waitAria(currentRecord.waitMinutes)}">~${currentRecord.waitMinutes} <span style="font-size:28px;">${s.minutes}</span></div>
+    <div class="meta">${s.updated(age)}</div>
+  `;
+}
+
+function render(){
+  const s = t();
+  const app = document.getElementById("app");
+  applyDocLang();
+
+  if(view === "patient"){
+    app.innerHTML = `
+      <div class="screen">
+        <div class="topbar">
+          <div class="clinic-name">${s.clinicName}</div>
+          <div class="lang-toggle" role="group" aria-label="Language">
+            <button class="lang-btn ${lang==='en'?'active':''}" data-lang="en" aria-pressed="${lang==='en'}">EN</button>
+            <button class="lang-btn ${lang==='es'?'active':''}" data-lang="es" aria-pressed="${lang==='es'}">ES</button>
+          </div>
+        </div>
+        <div class="card" aria-live="polite" role="status">${renderPatientCard()}</div>
+        <button class="staff-link" id="goStaff">${s.staffLink}</button>
+        ${!hasSharedStorage ? `<div class="env-note">${s.envNote}</div>` : ""}
+      </div>
+    `;
+    document.querySelectorAll(".lang-btn").forEach(b=>{ b.onclick = ()=>{ lang = b.dataset.lang; render(); }; });
+    document.getElementById("goStaff").onclick = ()=>{ view="pin"; pinInput=""; pinError=false; render(); };
+  }
+
+  else if(view === "pin"){
+    app.innerHTML = `
+      <div class="screen">
+        <div class="pin-box">
+          <label for="pinField">${s.pinPrompt}</label>
+          <input id="pinField" type="password" inputmode="numeric" maxlength="4" value="${pinInput}"
+                 aria-invalid="${pinError}" ${pinError ? 'aria-describedby="pinErrMsg"' : ''} />
+          ${pinError ? `<div id="pinErrMsg" class="status-line warn" role="alert" style="font-size:14px;margin-bottom:10px;">${s.pinWrong}</div>` : ""}
+          <button id="pinSubmit">${s.pinEnter}</button>
+          <button class="exit-staff" id="pinBack">${s.backToPatient}</button>
+        </div>
+      </div>
+    `;
+    const field = document.getElementById("pinField");
+    field.oninput = (e)=>{ pinInput = e.target.value; };
+    field.focus();
+    document.getElementById("pinSubmit").onclick = ()=>{
+      if(pinInput === STAFF_PIN){ view="staff"; pinError=false; render(); }
+      else{ pinError=true; render(); document.getElementById("pinField").focus(); }
+    };
+    document.getElementById("pinBack").onclick = ()=>{ view="patient"; render(); };
+  }
+
+  else if(view === "staff"){
+    const closedNow = currentRecord && currentRecord.status === "closed";
+    app.innerHTML = `
+      <div class="screen">
+        <h1 class="staff-title">${s.staffTitle}</h1>
+        <div class="staff-sub">${s.staffSub}</div>
+        <button class="close-btn ${closedNow?'selected':''}" id="toggleClosed" aria-pressed="${closedNow}">
+          ${closedNow ? s.reopen : s.markClosed}
+        </button>
+        <div class="preset-grid" role="group" aria-label="${s.waitLabel}">
+          ${s.presets.map((label,i)=>{
+            const isSel = (!closedNow && currentRecord && currentRecord.waitMinutes===PRESET_MINUTES[i]);
+            return `<button class="preset-btn ${isSel?'selected':''}" data-min="${PRESET_MINUTES[i]}" aria-pressed="${isSel}">${isSel ? "✓ " : ""}${label}</button>`;
+          }).join("")}
+        </div>
+        <div class="save-confirm" role="status" aria-live="polite">${saveConfirm}</div>
+        <button class="exit-staff" id="staffBack">${s.backToPatient}</button>
+      </div>
+    `;
+    document.querySelectorAll(".preset-btn").forEach(b=>{
+      b.onclick = async ()=>{
+        await saveRecord({ status:"open", waitMinutes: parseInt(b.dataset.min,10), lastUpdated: new Date().toISOString() });
+        saveConfirm = t().savedNote; render();
+        setTimeout(()=>{ saveConfirm=""; render(); }, 1500);
+      };
+    });
+    document.getElementById("toggleClosed").onclick = async ()=>{
+      const nowClosed = !(currentRecord && currentRecord.status==="closed");
+      await saveRecord({ status: nowClosed ? "closed" : "open", waitMinutes: currentRecord ? currentRecord.waitMinutes : 0, lastUpdated: new Date().toISOString() });
+      saveConfirm = t().savedNote; render();
+      setTimeout(()=>{ saveConfirm=""; render(); }, 1500);
+    };
+    document.getElementById("staffBack").onclick = ()=>{ view="patient"; render(); };
+  }
+}
+
+loadRecord();
+setInterval(()=>{ if(view==="patient") loadRecord(); }, 30000);
+</script>
+</body>
+</html>

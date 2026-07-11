@@ -1,0 +1,14 @@
+# macOS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Logs & local scratch
+*.log
+node_modules/
+
+# Local tool databases (not part of the site)
+ruvector.db
